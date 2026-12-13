@@ -1,0 +1,6 @@
+deps/
+dist/
+__pycache__/
+*.py[cod]
+*.zip
+.env
