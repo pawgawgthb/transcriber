@@ -1,6 +1,7 @@
 import _dependencies
 
 import os
+import logging
 import re
 from pathlib import Path
 from tempfile import NamedTemporaryFile, TemporaryDirectory, gettempdir
@@ -9,8 +10,10 @@ from urllib.parse import parse_qs, urlparse
 import yt_dlp
 from dotenv import load_dotenv
 from transcriber import Transcriber
+from transcript_cache import TranscriptCache
 
 load_dotenv()
+logger = logging.getLogger(__name__)
 
 
 def write_text_atomic(path, text):
@@ -27,9 +30,10 @@ def write_text_atomic(path, text):
 
 
 class YouTubeTranscriber:
-    def __init__(self, audio_dir=None, transcriber=None):
+    def __init__(self, audio_dir=None, transcriber=None, cache_dir=None):
         self.audio_dir = Path(audio_dir or os.getenv('AUDIO_DIR') or Path(gettempdir()) / 'transcriber')
         self.transcriber = transcriber if transcriber is not None else Transcriber()
+        self.cache = None if cache_dir is False else TranscriptCache(cache_dir or self.audio_dir / '.cache')
 
     @staticmethod
     def validate_job_id(job_id):
@@ -68,6 +72,12 @@ class YouTubeTranscriber:
         identifier = self.video_id(video_url)
         self.audio_dir.mkdir(parents=True, exist_ok=True)
         transcription_path = self.audio_dir / f'{job_id}.txt'
+        cache_key = self.cache.key(identifier, self.transcriber.cache_settings()) if self.cache else None
+        if self.cache:
+            cached = self.cache.get(cache_key)
+            if cached is not None:
+                write_text_atomic(transcription_path, cached)
+                return transcription_path
         with TemporaryDirectory(prefix=f'.{job_id}-', dir=self.audio_dir) as directory:
             work_dir = Path(directory)
             options = {
@@ -90,4 +100,9 @@ class YouTubeTranscriber:
             if not isinstance(text, str):
                 raise RuntimeError('Transcription did not return text')
             write_text_atomic(transcription_path, text)
+        if self.cache:
+            try:
+                self.cache.put(cache_key, text)
+            except OSError:
+                logger.warning('Could not cache successful transcription', exc_info=True)
         return transcription_path

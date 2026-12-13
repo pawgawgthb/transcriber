@@ -39,6 +39,7 @@ class PipelineTests(TestCase):
         self.root = Path(self.directory.name)
         self.transcriber = Mock()
         self.transcriber.transcribe.return_value = 'A complete transcript.'
+        self.transcriber.cache_settings.return_value = {'model': 'gpt-transcribe'}
         factory = patch('youtubeTranscriber.Transcriber', return_value=self.transcriber)
         factory.start()
         self.addCleanup(factory.stop)
@@ -48,7 +49,7 @@ class PipelineTests(TestCase):
         FakeDownloader.requests = []
 
     def pipeline(self):
-        return YouTubeTranscriber(audio_dir=self.root, transcriber=self.transcriber)
+        return YouTubeTranscriber(audio_dir=self.root, transcriber=self.transcriber, cache_dir=False)
 
     def test_api_failure_preserves_existing_transcript_and_removes_audio(self):
         previous = self.root / 'job.txt'
@@ -83,7 +84,7 @@ class PipelineTests(TestCase):
 
     def test_output_directory_is_created_without_needing_trailing_slash(self):
         output_dir = self.root / 'new' / 'audio'
-        pipeline = YouTubeTranscriber(audio_dir=output_dir, transcriber=self.transcriber)
+        pipeline = YouTubeTranscriber(audio_dir=output_dir, transcriber=self.transcriber, cache_dir=False)
         result = pipeline.transcribeYouTubeVideo('https://youtu.be/abcdefghijk', 'job')
         self.assertEqual(Path(result), output_dir / 'job.txt')
         self.assertTrue(Path(result).is_file())
@@ -113,3 +114,37 @@ class PipelineTests(TestCase):
             with self.subTest(url=url), self.assertRaises(ValueError):
                 self.pipeline().transcribeYouTubeVideo(url, 'job')
         self.assertEqual(FakeDownloader.requests, [])
+
+    def test_repeated_video_uses_cached_result_for_a_different_job(self):
+        pipeline = YouTubeTranscriber(audio_dir=self.root, transcriber=self.transcriber)
+        first = pipeline.transcribeYouTubeVideo('https://youtu.be/abcdefghijk', 'first')
+        second = pipeline.transcribeYouTubeVideo('https://youtube.com/watch?v=abcdefghijk', 'second')
+        self.assertEqual(first.read_text(), second.read_text())
+        self.assertEqual(len(FakeDownloader.requests), 1)
+        self.assertEqual(self.transcriber.transcribe.call_count, 1)
+
+    def test_cache_is_invalidated_when_model_changes(self):
+        pipeline = YouTubeTranscriber(audio_dir=self.root, transcriber=self.transcriber)
+        pipeline.transcribeYouTubeVideo('https://youtu.be/abcdefghijk', 'first')
+        self.transcriber.cache_settings.return_value = {'model': 'another-model'}
+        self.transcriber.transcribe.return_value = 'New model output'
+        result = pipeline.transcribeYouTubeVideo('https://youtu.be/abcdefghijk', 'second')
+        self.assertEqual(result.read_text(), 'New model output')
+        self.assertEqual(self.transcriber.transcribe.call_count, 2)
+
+    def test_corrupted_cache_is_recomputed(self):
+        pipeline = YouTubeTranscriber(audio_dir=self.root, transcriber=self.transcriber)
+        pipeline.transcribeYouTubeVideo('https://youtu.be/abcdefghijk', 'first')
+        next((self.root / '.cache').glob('*.json')).write_text('{broken')
+        result = pipeline.transcribeYouTubeVideo('https://youtu.be/abcdefghijk', 'second')
+        self.assertEqual(result.read_text(), 'A complete transcript.')
+        self.assertEqual(self.transcriber.transcribe.call_count, 2)
+
+    def test_failed_attempt_does_not_poison_cache(self):
+        pipeline = YouTubeTranscriber(audio_dir=self.root, transcriber=self.transcriber)
+        self.transcriber.transcribe.side_effect = [RuntimeError('API failure'), 'Successful retry']
+        with self.assertRaises(RuntimeError):
+            pipeline.transcribeYouTubeVideo('https://youtu.be/abcdefghijk', 'first')
+        result = pipeline.transcribeYouTubeVideo('https://youtu.be/abcdefghijk', 'second')
+        self.assertEqual(result.read_text(), 'Successful retry')
+        self.assertEqual(self.transcriber.transcribe.call_count, 2)

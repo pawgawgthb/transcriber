@@ -32,6 +32,14 @@ class Transcriber:
         self.max_upload_bytes = max_upload_bytes
         self.chunk_seconds = chunk_seconds
 
+    def cache_settings(self):
+        return {
+            'model': self.model,
+            'chunk_seconds': self.chunk_seconds,
+            'max_upload_bytes': self.max_upload_bytes,
+            'pipeline_version': 1,
+        }
+
     def transcribe(self, audio_file):
         source = Path(audio_file)
         if source.suffix.lower() not in SUPPORTED_EXTENSIONS:

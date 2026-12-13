@@ -8,6 +8,7 @@ ROOT = Path(__file__).resolve().parent
 APPLICATION_FILES = (
     "_dependencies.py",
     "audio_processing.py",
+    "transcript_cache.py",
     "lambda_function.py",
     "transcriber.py",
     "youtubeTranscriber.py",
