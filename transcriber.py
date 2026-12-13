@@ -1,7 +1,7 @@
 import _dependencies
 
 from functools import lru_cache
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -53,9 +53,31 @@ class Transcriber:
             self.client = shared_client()
         with TemporaryDirectory(prefix='transcription-', dir=source.parent) as directory:
             chunks = chunk_audio(source, directory, self.max_upload_bytes, self.chunk_seconds)
-            with ThreadPoolExecutor(max_workers=self.max_workers) as pool:
-                texts = list(pool.map(self._transcribe_file, (chunk.path for chunk in chunks)))
+            texts = self._transcribe_chunks(chunks)
             return merge_transcripts(chunks, texts)
+
+    def _transcribe_chunks(self, chunks):
+        texts = [''] * len(chunks)
+        with ThreadPoolExecutor(max_workers=self.max_workers) as pool:
+            next_index = min(self.max_workers, len(chunks))
+            pending = {pool.submit(self._transcribe_file, chunks[index].path): index
+                       for index in range(next_index)}
+            try:
+                while pending:
+                    completed, _ = wait(pending, return_when=FIRST_COMPLETED)
+                    # Observe failures before submitting any further paid requests.
+                    results = [(future, future.result()) for future in completed]
+                    for future, text in results:
+                        texts[pending.pop(future)] = text
+                    for _ in results:
+                        if next_index < len(chunks):
+                            pending[pool.submit(self._transcribe_file, chunks[next_index].path)] = next_index
+                            next_index += 1
+            except BaseException:
+                for future in pending:
+                    future.cancel()
+                raise
+        return texts
 
     def _transcribe_file(self, audio_file):
         if not 0 < Path(audio_file).stat().st_size <= self.max_upload_bytes:

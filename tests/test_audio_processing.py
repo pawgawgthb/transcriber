@@ -50,7 +50,9 @@ class LargeRecordingTests(TestCase):
             self.assertEqual(list(Path(directory).iterdir()), [audio])
 
     def test_chunk_failure_propagates_and_removes_all_temporary_chunks(self):
+        requests = []
         def respond(request):
+            requests.append(request.read())
             return httpx.Response(503, json={'error': {'message': 'Unavailable'}})
         with TemporaryDirectory() as directory:
             audio = Path(directory) / 'large.wav'
@@ -59,6 +61,7 @@ class LargeRecordingTests(TestCase):
                 with self.assertRaises(APIStatusError):
                     Transcriber(client=client, max_upload_bytes=100_000, chunk_seconds=1).transcribe(audio)
             self.assertEqual(list(Path(directory).iterdir()), [audio])
+            self.assertLessEqual(len(requests), 2)
 
     def test_silence_boundaries_preserve_repeated_speech_without_deduplication(self):
         def respond(request):
