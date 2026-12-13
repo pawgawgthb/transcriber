@@ -40,9 +40,7 @@ class PipelineTests(TestCase):
         self.addCleanup(self.metadata.stop)
 
     def pipeline(self):
-        instance = YouTubeTranscriber()
-        instance.AUDIO_DIR = str(self.root) + '/'
-        return instance
+        return YouTubeTranscriber(audio_dir=self.root, transcriber=self.transcriber)
 
     def test_api_failure_preserves_existing_transcript_and_removes_audio(self):
         previous = self.root / 'job.txt'
@@ -67,3 +65,26 @@ class PipelineTests(TestCase):
                 self.pipeline().transcribeYouTubeVideo('https://youtu.be/abcdefghijk', 'job')
         self.assertEqual(previous.read_text(), 'Previous result')
         self.assertEqual([p.name for p in self.root.iterdir()], ['job.txt'])
+
+    def test_job_identifier_cannot_escape_output_directory(self):
+        for job_id in ('../outside', '/tmp/outside', 'a/b', '', '..', 'a\\b', 'x' * 129):
+            with self.subTest(job_id=job_id), self.assertRaises(ValueError):
+                self.pipeline().transcribeYouTubeVideo('https://youtu.be/abcdefghijk', job_id)
+        self.transcriber.transcribe.assert_not_called()
+        self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_output_directory_is_created_without_needing_trailing_slash(self):
+        output_dir = self.root / 'new' / 'audio'
+        pipeline = YouTubeTranscriber(audio_dir=output_dir, transcriber=self.transcriber)
+        result = pipeline.transcribeYouTubeVideo('https://youtu.be/abcdefghijk', 'job')
+        self.assertEqual(Path(result), output_dir / 'job.txt')
+        self.assertTrue(Path(result).is_file())
+
+    def test_partial_download_is_removed_after_failure(self):
+        def fail(downloader, urls):
+            Path(downloader.options['outtmpl'].replace('%(ext)s', 'mp3.part')).write_bytes(b'partial')
+            raise RuntimeError('Download failed')
+        with patch.object(FakeDownloader, 'download', fail):
+            with self.assertRaisesRegex(RuntimeError, 'Download failed'):
+                self.pipeline().transcribeYouTubeVideo('https://youtu.be/abcdefghijk', 'job')
+        self.assertEqual(list(self.root.iterdir()), [])
