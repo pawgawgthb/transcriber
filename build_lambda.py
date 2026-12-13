@@ -7,6 +7,7 @@ from zipfile import ZIP_DEFLATED, ZipFile
 ROOT = Path(__file__).resolve().parent
 APPLICATION_FILES = (
     "_dependencies.py",
+    "audio_processing.py",
     "lambda_function.py",
     "transcriber.py",
     "youtubeTranscriber.py",
