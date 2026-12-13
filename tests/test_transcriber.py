@@ -8,7 +8,7 @@ from unittest.mock import patch
 import httpx
 from openai import APIStatusError, OpenAI
 
-from transcriber import Transcriber
+from transcriber import Transcriber, shared_client
 
 
 class TranscriberTests(TestCase):
@@ -21,6 +21,28 @@ class TranscriberTests(TestCase):
             audio.write_bytes(b'audio')
             client = OpenAI(api_key='test-key', max_retries=0,
                             http_client=httpx.Client(transport=httpx.MockTransport(respond)))
-            with patch('transcriber.OpenAI', return_value=client):
+            with client:
                 with self.assertRaises(APIStatusError):
-                    Transcriber().transcribe(audio)
+                    Transcriber(client=client).transcribe(audio)
+
+    def test_multiple_jobs_reuse_client_and_close_uploaded_files(self):
+        requests = []
+        def respond(request):
+            body = request.read()
+            self.assertIn(b'gpt-transcribe', body)
+            self.assertNotIn(b'name="response_format"', body)
+            requests.append(body)
+            return httpx.Response(200, json={'text': 'Test transcript'})
+
+        shared_client.cache_clear()
+        self.addCleanup(shared_client.cache_clear)
+        with TemporaryDirectory() as directory:
+            audio = Path(directory) / 'test.m4a'
+            audio.write_bytes(b'audio')
+            with OpenAI(api_key='test-key', http_client=httpx.Client(transport=httpx.MockTransport(respond))) as client:
+                with patch('transcriber.OpenAI', return_value=client) as factory:
+                    self.assertEqual(Transcriber().transcribe(audio), 'Test transcript')
+                    self.assertEqual(Transcriber().transcribe(audio), 'Test transcript')
+                    self.assertEqual(factory.call_count, 1)
+                    self.assertFalse(client.is_closed())
+        self.assertEqual(len(requests), 2)
