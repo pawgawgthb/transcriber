@@ -9,6 +9,8 @@ from youtubeTranscriber import YouTubeTranscriber
 
 
 class FakeDownloader:
+    requests = []
+
     def __init__(self, options):
         self.options = options
 
@@ -19,7 +21,15 @@ class FakeDownloader:
         pass
 
     def download(self, urls):
-        Path(self.options['outtmpl'].replace('%(ext)s', 'mp3')).write_bytes(b'audio')
+        Path(self.options['outtmpl'].replace('%(ext)s', 'm4a')).write_bytes(b'audio')
+
+    def extract_info(self, url, download=True):
+        self.requests.append(url)
+        self.download([url])
+        return {'id': 'abcdefghijk', 'title': 'Title', 'ext': 'm4a'}
+
+    def prepare_filename(self, info):
+        return self.options['outtmpl'].replace('%(ext)s', info['ext'])
 
 
 class PipelineTests(TestCase):
@@ -35,9 +45,7 @@ class PipelineTests(TestCase):
         self.downloader = patch('youtubeTranscriber.yt_dlp.YoutubeDL', FakeDownloader)
         self.downloader.start()
         self.addCleanup(self.downloader.stop)
-        self.metadata = patch('youtubeTranscriber.YouTubeMetadataExtractor.get_title_categories_and_tags', return_value=('Title', [], []))
-        self.metadata.start()
-        self.addCleanup(self.metadata.stop)
+        FakeDownloader.requests = []
 
     def pipeline(self):
         return YouTubeTranscriber(audio_dir=self.root, transcriber=self.transcriber)
@@ -88,3 +96,20 @@ class PipelineTests(TestCase):
             with self.assertRaisesRegex(RuntimeError, 'Download failed'):
                 self.pipeline().transcribeYouTubeVideo('https://youtu.be/abcdefghijk', 'job')
         self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_native_audio_is_downloaded_once_without_conversion(self):
+        def transcribe(path):
+            self.assertEqual(path.suffix, '.m4a')
+            self.assertEqual(path.read_bytes(), b'audio')
+            return 'Transcript'
+        self.transcriber.transcribe.side_effect = transcribe
+        with patch('subprocess.run') as ffmpeg:
+            self.pipeline().transcribeYouTubeVideo('https://youtu.be/abcdefghijk?list=other', 'job')
+            ffmpeg.assert_not_called()
+        self.assertEqual(FakeDownloader.requests, ['https://www.youtube.com/watch?v=abcdefghijk'])
+
+    def test_playlist_and_non_youtube_urls_are_rejected_before_download(self):
+        for url in ('https://youtube.com/playlist?list=test', 'file:///tmp/audio', 'https://example.com/watch?v=abcdefghijk', None):
+            with self.subTest(url=url), self.assertRaises(ValueError):
+                self.pipeline().transcribeYouTubeVideo(url, 'job')
+        self.assertEqual(FakeDownloader.requests, [])
