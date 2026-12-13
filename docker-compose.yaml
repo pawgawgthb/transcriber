@@ -1,0 +1,13 @@
+version: '3.8'
+
+services:
+  python-env:
+    build:
+      context: .
+      dockerfile: ./docker/Dockerfile
+    container_name: python-env
+    volumes:
+      - .:/app
+    working_dir: /app
+    user: root
+    tty: true    # pozwala na interaktywny terminal
