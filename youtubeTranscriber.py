@@ -1,6 +1,9 @@
 import _dependencies
 
 import os
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+
 import yt_dlp
 from dotenv import load_dotenv
 from transcriber import Transcriber
@@ -8,46 +11,38 @@ from youtubeMetaDataExtractor import YouTubeMetadataExtractor
 
 load_dotenv()
 
+
 class YouTubeTranscriber:
     AUDIO_DIR = os.getenv('AUDIO_DIR')
 
     def transcribeYouTubeVideo(self, video_url, job_id):
         metadata_extractor = YouTubeMetadataExtractor()
-        title, categories, tags = metadata_extractor.get_title_categories_and_tags(video_url)
-
-        print("Title:", title)
-        print("Categories:", categories)
-
-        output_template = f"{self.AUDIO_DIR}{job_id}.%(ext)s"
-        ydl_opts = {
+        metadata_extractor.get_title_categories_and_tags(video_url)
+        audio_path = Path(f'{self.AUDIO_DIR}{job_id}.mp3')
+        transcription_path = Path(f'{self.AUDIO_DIR}{job_id}.txt')
+        temporary_path = None
+        options = {
             'format': 'bestaudio/best',
             'postprocessors': [{
                 'key': 'FFmpegExtractAudio',
                 'preferredcodec': 'mp3',
                 'preferredquality': '192',
             }],
-            'outtmpl': output_template,
+            'outtmpl': f'{self.AUDIO_DIR}{job_id}.%(ext)s',
         }
-
         try:
-            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-                ydl.download([video_url])
-                # info_dict = ydl.extract_info(video_url, download=False)
-
-            audio_path = f"{self.AUDIO_DIR}{job_id}.mp3"
-            transcription_path = f"{self.AUDIO_DIR}{job_id}.txt"
-            transcriber = Transcriber()
-            transcription_text = transcriber.transcribe(audio_path)
-            
-            with open(transcription_path, "w") as file:
-                file.write(transcription_text)
-            if os.path.exists(audio_path):
-                os.remove(audio_path)
-                print(f"Removed audio file: {audio_path}")
-            else:
-                print(f"Audio file not found for removal: {audio_path}")
-        except Exception as e:
-            print(f"Error: {e}")
-        
-
-
+            with yt_dlp.YoutubeDL(options) as downloader:
+                downloader.download([video_url])
+            text = Transcriber().transcribe(audio_path)
+            if not isinstance(text, str):
+                raise RuntimeError('Transcription did not return text')
+            with NamedTemporaryFile(mode='w', encoding='utf-8', dir=transcription_path.parent,
+                                    prefix='.transcript-', delete=False) as output:
+                temporary_path = Path(output.name)
+                output.write(text)
+            os.replace(temporary_path, transcription_path)
+            return transcription_path
+        finally:
+            audio_path.unlink(missing_ok=True)
+            if temporary_path is not None:
+                temporary_path.unlink(missing_ok=True)
